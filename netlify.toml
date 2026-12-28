@@ -1,0 +1,7 @@
+[build]
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  # Les instructions de l'agent sont lues au démarrage de la fonction.
+  included_files = ["prompt-agent.md"]
