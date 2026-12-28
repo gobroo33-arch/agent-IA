@@ -1,44 +1,31 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-
-let recu, statut = 200, contenu, arret;
-const faux = createServer(async (req, res) => {
-  let corps = "";
-  for await (const c of req) corps += c;
-  recu = JSON.parse(corps);
-  res.writeHead(statut, { "content-type": "application/json", "x-should-retry": "false" });
-  res.end(JSON.stringify(statut === 200
-    ? { id: "m", type: "message", role: "assistant", model: recu.model, content: contenu, stop_reason: arret, usage: {} }
-    : { type: "error", error: { type: "x", message: "x" } }));
-});
-await new Promise((ok) => faux.listen(0, ok));
-faux.unref();
-process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${faux.address().port}`;
-process.env.ANTHROPIC_API_KEY = "test";
-process.env.NO_PROXY = "127.0.0.1";
-const { default: chat, lireMessages } = await import("../netlify/functions/chat.mjs");
+import worker, { lireMessages } from "../dist/_worker.js";
 
 const u = (content) => ({ role: "user", content });
 const a = (content) => ({ role: "assistant", content });
-const appeler = (corps) => chat(new Request("http://x/api/chat", { method: "POST", body: typeof corps === "string" ? corps : JSON.stringify(corps) }));
+let recu, ip = 0;
+const ia = (resultat) => ({ AI: { run: async (_, p) => { recu = p; if (resultat instanceof Error) throw resultat; return resultat; } } });
+const texte = (content) => ({ choices: [{ message: { content } }] });
+const appeler = (corps, env = ia(texte("ok")), adresse = String(ip++), method = "POST") =>
+  worker.fetch(new Request("http://x/api/chat", {
+    method, headers: { "CF-Connecting-IP": adresse },
+    body: method === "POST" ? (typeof corps === "string" ? corps : JSON.stringify(corps)) : undefined,
+  }), env);
 
 test("transmet les instructions et renvoie le texte", async () => {
-  statut = 200; arret = "end_turn"; contenu = [{ type: "thinking", thinking: "", signature: "s" }, { type: "text", text: "15 000 FCFA" }];
-  const res = await appeler({ messages: [u("C'est combien ?")] });
+  const res = await appeler({ messages: [u("C'est combien ?")] }, ia(texte(" 15 000 FCFA ")));
   assert.deepEqual(await res.json(), { reponse: "15 000 FCFA" });
-  assert.match(recu.system, /15 000 FCFA/);
-  assert.deepEqual(recu.messages, [u("C'est combien ?")]);
+  assert.equal(recu.messages[0].role, "system");
+  assert.match(recu.messages[0].content, /Prix : 15 000 FCFA/);
+  assert.deepEqual(recu.messages.slice(1), [u("C'est combien ?")]);
 });
 
-test("refus du modèle : message de repli", async () => {
-  statut = 200; arret = "refusal"; contenu = [];
-  assert.match((await (await appeler({ messages: [u("x")] })).json()).reponse, /Je ne peux pas/);
-});
-
-test("erreurs de l'API", async () => {
-  statut = 429; assert.equal((await appeler({ messages: [u("x")] })).status, 429);
-  statut = 400; assert.equal((await appeler({ messages: [u("x")] })).status, 502);
+test("pannes de l'IA", async () => {
+  const m = { messages: [u("x")] };
+  assert.equal((await appeler(m, ia(new Error("panne")))).status, 502);
+  assert.equal((await appeler(m, ia(texte("")))).status, 502);
+  assert.equal((await appeler(m, ia(new Error("4006: you have used up your daily free allocation")))).status, 503);
 });
 
 test("entrées invalides refusées", async () => {
@@ -46,6 +33,14 @@ test("entrées invalides refusées", async () => {
     { messages: [u("x".repeat(1001))] }, { messages: [u(5)] }, { messages: [null] }]) {
     assert.equal((await appeler(c)).status, 400);
   }
+  assert.equal((await appeler(null, ia(), "g", "GET")).status, 405);
+});
+
+test("limite par visiteur", async () => {
+  const codes = [];
+  for (let i = 0; i < 40; i++) codes.push((await appeler({ messages: [u("x")] }, undefined, "rapide")).status);
+  assert.ok(codes.includes(429));
+  assert.equal((await appeler({ messages: [u("x")] })).status, 200);
 });
 
 test("longue conversation : commence par le visiteur", () => {
@@ -54,4 +49,9 @@ test("longue conversation : commence par le visiteur", () => {
   assert.equal(m[0].role, "user");
   assert.equal(m.at(-1).content, "fin");
   assert.ok(m.length <= 21);
+});
+
+test("les autres adresses servent la page", async () => {
+  const env = { ASSETS: { fetch: async () => new Response("page") } };
+  assert.equal(await (await worker.fetch(new Request("http://x/"), env)).text(), "page");
 });
