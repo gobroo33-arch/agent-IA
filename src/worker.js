@@ -45,7 +45,7 @@ async function repondre(request, env) {
   try {
     const r = await env.AI.run(MODELE, {
       messages: [{ role: "system", content: INSTRUCTIONS }, ...messages],
-      max_tokens: 400,
+      max_tokens: 700,
       temperature: 0.3,
       chat_template_kwargs: { enable_thinking: false },
     });
