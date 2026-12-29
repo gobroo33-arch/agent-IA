@@ -1,0 +1,10 @@
+{
+  "name": "agent-ia",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs && node --test test/*.test.mjs"
+  },
+  "engines": { "node": ">=22" }
+}
